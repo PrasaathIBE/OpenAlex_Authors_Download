@@ -1,4 +1,4 @@
-
+# openalex_streamlit_app.py
 import streamlit as st
 import pandas as pd
 import requests
@@ -9,14 +9,14 @@ from io import BytesIO
 # -----------------------------
 st.set_page_config(page_title="OpenAlex Author Downloader", layout="wide")
 
-# Canonical mapping from messy names (as in the screenshot) to ISO-2 codes
+# Canonical mapping from messy names (as in your sheet/screenshot) to ISO-2 codes
 RAW_COUNTRY_TO_ISO2 = {
     # Column 1
     "poland":"PL", "portugal":"PT", "spain":"ES", "Argentina":"AR",
     "Algeria":"DZ", "cuba":"CU", "netherland":"NL", "sweden":"SE",
     "belgeium":"BE", "Norway":"NO", "brazil":"BR", "Argentina ":"AR",
     "Algeria ":"DZ", "cuba ":"CU", "sri lank":"LK",
-    # Column 2
+    # Column 2 (short codes/variants)
     "pl":"PL", "pt":"PT", "es":"ES", "ar":"AR", "dz":"DZ", "cu":"CU",
     "nl":"NL", "se":"SE", "be":"BE", "no":"NO", "br":"BR", "Ar":"AR",
     "Dz":"DZ", "Cu":"CU", "lk":"LK",
@@ -25,7 +25,7 @@ RAW_COUNTRY_TO_ISO2 = {
     "finland":"FI", "japan":"JP", "thailand":"TH", "korea":"KR",
     "vietnam":"VN", "taiwan":"TW", "netherland ":"NL", "Sweden":"SE",
     "belgeium ":"BE", "norway":"NO",
-    # Column 4 (mixed-case errors)
+    # Column 4 (short codes/variants)
     "za":"ZA", "bd":"BD", "dk":"DK", "id":"ID", "fi":"FI", "jp":"JP",
     "th":"TH", "kr":"KR", "vn":"VN", "tw":"TW", "Nl":"NL", "se ":"SE",
     "be ":"BE", "no ":"NO",
@@ -34,21 +34,23 @@ RAW_COUNTRY_TO_ISO2 = {
     "South Koria":"KR", "Malaysia":"MY", "pakistan":"PK", "Hong kong":"HK",
     "india":"IN", "poland ":"PL", "portgual":"PT", "Nigeria":"NG",
     "south africa":"ZA", "bangaladesh":"BD",
-    # Column 6 (ISO2 short)
+    # Column 6 (short codes)
     "sg":"SG", "ar ":"AR", "cn":"CN", "tw ":"TW", "kr ":"KR", "my":"MY",
     "pk":"PK", "hk":"HK", "in":"IN", "pl ":"PL", "pt ":"PT", "ng":"NG",
     "za ":"ZA", "bd ":"BD"
 }
 
-# Deduplicate and create a clean list of display names -> ISO codes
+# Normalize keys and build display mapping
 def normalize_key(k: str) -> str:
     return (k or "").strip().lower()
 
 DISPLAY_TO_ISO = {}
 for k, v in RAW_COUNTRY_TO_ISO2.items():
-    DISPLAY_TO_ISO[k.strip()] = v.upper()
+    if not k:
+        continue
+    DISPLAY_TO_ISO[k.strip().lower()] = (v or "").upper()
 
-# Build a unique sorted list for the multiselect
+# Build a unique sorted list for the multiselect (Title Case for UI)
 unique_display_names = sorted({k.title() for k in DISPLAY_TO_ISO.keys() if k})
 
 st.title("OpenAlex Author Downloader")
@@ -56,10 +58,10 @@ st.title("OpenAlex Author Downloader")
 with st.expander("How this works", expanded=False):
     st.markdown(
         """
-        - Select one or more countries (messy names from the sheet are normalized to ISO2 codes).
+        - Select one or more countries (messy names from your sheet are normalized to ISO-2 codes).
         - Choose **Per-page count** (max 200) and **Pages per country** to control total records.
-        - Click **Fetch & Download** to retrieve authors (cursor pagination) filtered by `has_orcid:true`.
-        - Output columns: ID, ORCID, Name, Institution, Country, H-index, Citations, Domains.
+        - Click **Fetch & Download** to retrieve authors (cursor pagination), optionally requiring ORCID.
+        - Output columns: **ID, ORCID, Name, Institution, Country, H-index, Citations, Domains, ISO2**.
         """
     )
 
@@ -69,7 +71,7 @@ with st.expander("How this works", expanded=False):
 selected_countries = st.sidebar.multiselect(
     "Select Countries",
     options=unique_display_names,
-    default=["India", "United States"] if "United States" in unique_display_names else ["India"]
+    default=[]
 )
 
 per_page = st.sidebar.number_input(
@@ -90,10 +92,6 @@ sort_by = st.sidebar.selectbox(
 
 require_orcid = st.sidebar.checkbox("Require ORCID", value=True)
 
-# -----------------------------
-# Fetching logic
-# -----------------------------
-
 BASE_URL = "https://api.openalex.org/authors"
 
 def fetch_country_authors(iso2: str, per_page: int, pages: int, sort_by: str, has_orcid: bool):
@@ -101,13 +99,12 @@ def fetch_country_authors(iso2: str, per_page: int, pages: int, sort_by: str, ha
     session.headers.update({"User-Agent": "openalex-streamlit/1.0 (mailto:example@example.com)"})
     authors_rows = []
 
-    # Build filter
     filt = f"last_known_institutions.country_code:{iso2}"
     if has_orcid:
         filt += ",has_orcid:true"
 
     cursor = "*"
-    for p in range(pages):
+    for _ in range(pages):
         params = {
             "filter": filt,
             "sort": sort_by,
@@ -119,7 +116,7 @@ def fetch_country_authors(iso2: str, per_page: int, pages: int, sort_by: str, ha
         data = r.json()
 
         for author in data.get("results", []):
-            # extract fields safely
+            # Basic fields
             author_id = author.get("id")
             orcid = author.get("orcid")
             display_name = author.get("display_name")
@@ -143,6 +140,7 @@ def fetch_country_authors(iso2: str, per_page: int, pages: int, sort_by: str, ha
             h_index = summary_stats.get("h_index")
             citations_count = author.get("cited_by_count")
 
+            # Unique domains from first 10 topics
             domains = []
             for topic in (author.get("topics") or [])[:10]:
                 if not isinstance(topic, dict):
@@ -178,10 +176,10 @@ else:
 run_btn = st.button("🔽 Fetch & Download")
 
 if run_btn and selected_countries:
-    # Map selections to ISO2 codes
+    # Map Title-Case UI labels back to lowercase keys for lookup
     iso_list = []
     for disp in selected_countries:
-        iso = DISPLAY_TO_ISO.get(disp.strip(), None)
+        iso = DISPLAY_TO_ISO.get(disp.strip().lower(), None)
         if iso:
             iso_list.append((disp, iso))
 
@@ -191,15 +189,15 @@ if run_btn and selected_countries:
         all_rows = []
         progress = st.progress(0.0, text="Starting downloads...")
         status = st.empty()
-        total_tasks = len(iso_list) * pages_per_country
+        total_tasks = len(iso_list) * int(pages_per_country)
         done = 0
 
         for disp, iso in iso_list:
             status.write(f"Fetching **{disp}** (ISO: {iso}) ...")
             rows = fetch_country_authors(iso, int(per_page), int(pages_per_country), sort_by, require_orcid)
             all_rows.extend(rows)
-            done += pages_per_country
-            progress.progress(min(done / total_tasks, 1.0))
+            done += int(pages_per_country)
+            progress.progress(min(done / max(total_tasks, 1), 1.0))
 
         # Build DataFrame
         df = pd.DataFrame(all_rows).drop_duplicates(subset=["ID"]).reset_index(drop=True)
@@ -207,15 +205,14 @@ if run_btn and selected_countries:
 
         # Preview
         with st.expander("Preview (first 50 rows)"):
-            st.dataframe(df.head(50))
+            st.dataframe(df.head(50), use_container_width=True)
 
         # Download as CSV
         csv_buf = BytesIO()
         df.to_csv(csv_buf, index=False, encoding="utf-8")
-        csv_bytes = csv_buf.getvalue()
         st.download_button(
             label="💾 Download CSV",
-            data=csv_bytes,
+            data=csv_buf.getvalue(),
             file_name="openalex_authors_by_countries.csv",
             mime="text/csv"
         )
@@ -224,10 +221,9 @@ if run_btn and selected_countries:
         xls_buf = BytesIO()
         with pd.ExcelWriter(xls_buf, engine="xlsxwriter") as writer:
             df.to_excel(writer, index=False, sheet_name="authors")
-        xls_bytes = xls_buf.getvalue()
         st.download_button(
             label="💾 Download Excel",
-            data=xls_bytes,
+            data=xls_buf.getvalue(),
             file_name="openalex_authors_by_countries.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
